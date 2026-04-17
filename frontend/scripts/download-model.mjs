@@ -18,7 +18,7 @@ const TARGET_DIR = path.resolve(__dirname, "..", "public", "sherpa-onnx");
 const ASSETS = [
   {
     name: "WASM API Script",
-    url: "https://huggingface.co/spaces/k2-fsa/web-assembly-asr-sherpa-onnx-en/resolve/main/sherpa-onnx-asr.js",
+    url: "https://huggingface.co/spaces/k2-fsa/web-assembly-asr-sherpa-onnx-en/resolve/main/sherpa-onnx.js",
     saveAs: "sherpa-onnx.js",
   },
   {
@@ -36,9 +36,14 @@ const ASSETS = [
     url: "https://huggingface.co/spaces/k2-fsa/web-assembly-asr-sherpa-onnx-en/resolve/main/sherpa-onnx-wasm-main-asr.data",
     saveAs: "sherpa-onnx-wasm-main-asr.data",
   },
+  {
+    name: "Tokens File",
+    url: "https://huggingface.co/spaces/k2-fsa/web-assembly-asr-sherpa-onnx-en/resolve/main/tokens.txt",
+    saveAs: "tokens.txt",
+  },
 ];
 
-const REQUIRED_LOCAL_FILES = ["tokens.txt"];
+const REQUIRED_LOCAL_FILES = [];
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) {

@@ -194,11 +194,11 @@ export function useSherpa(story: Story | null): SherpaHookResult {
                 featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
                 modelConfig: {
                   transducer: {
-                    encoder: `${window.location.origin}${WASM_BASE_PATH}/encoder.onnx`,
-                    decoder: `${window.location.origin}${WASM_BASE_PATH}/decoder.onnx`,
-                    joiner: `${window.location.origin}${WASM_BASE_PATH}/joiner.onnx`,
+                    encoder: "encoder.onnx",
+                    decoder: "decoder.onnx",
+                    joiner: "joiner.onnx",
                   },
-                  tokens: `${window.location.origin}${WASM_BASE_PATH}/tokens.txt`,
+                  tokens: "tokens.txt",
                   modelType: "zipformer",
                   numThreads: navigator.hardwareConcurrency || 4,
                 },
