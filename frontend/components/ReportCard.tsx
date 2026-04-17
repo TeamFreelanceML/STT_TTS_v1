@@ -1,6 +1,7 @@
 "use client";
 
-import React from "react";
+import React, { useState, useRef } from "react";
+import { Play, Pause, Mic, RotateCcw } from "lucide-react";
 import type { EvaluationResult, EvaluationWord } from "@/hooks/useEvaluation";
 
 // ---------------------------------------------------------------------------
@@ -8,12 +9,6 @@ import type { EvaluationResult, EvaluationWord } from "@/hooks/useEvaluation";
 // ---------------------------------------------------------------------------
 
 function WordResult({ item }: { item: EvaluationWord }) {
-  /**
-   * Colors and styles based on the Judge's status:
-   * Correct: Emerald Green
-   * Mispronounced: Amber/Orange underline
-   * Skipped: Gray / Strikethrough
-   */
   const getStatusStyles = () => {
     switch (item.status) {
       case "correct":
@@ -71,20 +66,68 @@ interface ReportCardProps {
 }
 
 export default function ReportCard({ data, isVisible, onRestart }: ReportCardProps) {
+  const [isPlaying, setIsPlaying] = useState(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
   if (!isVisible || !data) return null;
+
+  const togglePlay = () => {
+    if (!audioRef.current) return;
+    if (isPlaying) {
+      audioRef.current.pause();
+    } else {
+      audioRef.current.play();
+    }
+    setIsPlaying(!isPlaying);
+  };
+
+  const recordingUrl = data.recording_url as string | undefined;
 
   return (
     <div className="absolute inset-0 z-50 overflow-y-auto bg-slate-950/95 backdrop-blur-xl animate-[fade-in_0.5s_ease-out]">
       <div className="max-w-4xl mx-auto px-6 py-16 flex flex-col items-center">
         
         {/* --- Header Section --- */}
-        <div className="text-center mb-12">
+        <div className="text-center mb-10">
           <h2 className="text-3xl font-bold tracking-tight text-white mb-2">Reading Report Card</h2>
           <p className="text-white/40 max-w-md mx-auto text-sm">
             Our AI Judge has analyzed your pronunciation, fluency, and accuracy. 
-            Here is your detailed performance breakdown.
           </p>
         </div>
+
+        {/* --- NEW: Voice Review Section --- */}
+        {recordingUrl && (
+          <div className="w-full max-w-2xl bg-blue-500/5 border border-blue-500/20 rounded-2xl p-6 mb-12 flex items-center justify-between group hover:bg-blue-500/10 transition-colors">
+            <div className="flex items-center gap-4">
+              <div className="w-12 h-12 rounded-full bg-blue-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
+                <Mic className="w-5 h-5 text-white" />
+              </div>
+              <div className="flex flex-col">
+                <span className="text-xs font-bold text-blue-400 uppercase tracking-widest">Voice Review</span>
+                <span className="text-sm text-white/70">Listen to your recording</span>
+              </div>
+            </div>
+
+            <audio 
+               ref={audioRef} 
+               src={recordingUrl} 
+               onEnded={() => setIsPlaying(false)} 
+               onPause={() => setIsPlaying(false)}
+               onPlay={() => setIsPlaying(true)}
+            />
+
+            <button 
+              onClick={togglePlay}
+              className="flex items-center gap-2 px-6 py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-full font-bold text-xs uppercase tracking-widest transition-all active:scale-95 shadow-lg shadow-blue-600/20"
+            >
+              {isPlaying ? (
+                <><Pause className="w-4 h-4" /> Stop</>
+              ) : (
+                <><Play className="w-4 h-4" /> Play Recording</>
+              )}
+            </button>
+          </div>
+        )}
 
         {/* --- Scores Section --- */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 w-full mb-12">
@@ -136,13 +179,17 @@ export default function ReportCard({ data, isVisible, onRestart }: ReportCardPro
         {/* --- Actions --- */}
         <div className="flex flex-col items-center gap-4">
           <button 
-            onClick={onRestart}
-            className="px-8 py-3 bg-white text-slate-950 font-semibold rounded-full hover:bg-white/90 transition-all active:scale-95 text-sm uppercase tracking-wider"
+            onClick={() => {
+              if (audioRef.current) audioRef.current.pause();
+              onRestart();
+            }}
+            className="flex items-center gap-3 px-10 py-4 bg-white text-slate-950 font-black rounded-full hover:bg-white/90 transition-all active:scale-95 text-xs uppercase tracking-widest shadow-xl shadow-white/5"
           >
+            <RotateCcw className="w-4 h-4" />
             Try Another Reading
           </button>
           <span className="text-[10px] text-white/20 uppercase tracking-widest">
-            Results provided by Whisper Engine v2
+            Results provided by Neural Whisper Core
           </span>
         </div>
 

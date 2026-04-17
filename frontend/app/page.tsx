@@ -7,6 +7,7 @@ import { useSherpa } from "@/hooks/useSherpa";
 import { useAudioRecorder } from "@/hooks/useAudioRecorder";
 import { useEvaluation } from "@/hooks/useEvaluation";
 import BlurGate from "@/components/BlurGate";
+import ReportCard from "@/components/ReportCard";
 import type { Story } from "@/lib/types";
 import { structuredStory, structuredStoryToText } from "@/lib/storyData";
 import { Book, Mic, Square, RefreshCcw } from "lucide-react";
@@ -162,10 +163,11 @@ export default function ReadingApp() {
 
   useEffect(() => {
     if (result) {
-      sessionStorage.setItem("latest_evaluation", JSON.stringify(result));
-      router.push("/results");
+      // We are now using an inline ReportCard overlay instead of a redirect.
+      // This provides a much smoother single-page experience for the students.
+      sessionActiveRef.current = false;
     }
-  }, [result, router]);
+  }, [result]);
 
   const handleStopSession = useCallback(async () => {
     if (isStoppingRef.current) return;
@@ -518,24 +520,18 @@ export default function ReadingApp() {
         </div>
       )}
 
-      {/* Controls Absolute Bottom Center */}
-      <div className="fixed bottom-0 inset-x-0 h-32 bg-gradient-to-t from-[#0B0F19] to-transparent flex items-center justify-center gap-6 pb-4">
-         
-         <button 
-           onClick={isRecording ? handleStopSession : handleStartSession}
-           className="relative flex items-center justify-center bg-gradient-to-b from-blue-400 to-indigo-600 shadow-[0_0_20px_rgba(99,102,241,0.5)] w-16 h-16 rounded-full hover:scale-105 active:scale-95 transition-transform z-10"
-         >
-           {isRecording ? <Square fill="white" className="w-6 h-6 text-white" /> : <Mic className="w-8 h-8 text-white" />}
-         </button>
-         
-         <button 
-           onClick={() => window.location.reload()}
-           className="flex items-center justify-center bg-[#131A2A] border border-[#1E293B] hover:bg-[#1E293B] w-12 h-12 rounded-full transition-colors text-slate-400 hover:text-white group z-10"
-         >
-           <RefreshCcw className="w-5 h-5 group-active:-rotate-90 transition-transform duration-300" />
-         </button>
-
       </div>
+
+      {/* --- Evaluation Report Card Overlay --- */}
+      <ReportCard 
+        data={result} 
+        isVisible={!!result} 
+        onRestart={() => {
+          setIsComplete(false);
+          // router.push("/") would refresh, but we just reset states to stay in the app flow
+          window.location.reload(); 
+        }} 
+      />
     </main>
   );
 }

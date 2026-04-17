@@ -230,7 +230,7 @@ def main():
     # ── Start FastAPI server ──────────────────────────────────────────────────
     api_cmd = [
         sys.executable, "-m", "uvicorn",
-        "main_prod:app",
+        "main:app",
         "--host", "0.0.0.0",
         "--port", str(port),
         "--workers", str(api_worker_count),
@@ -239,7 +239,7 @@ def main():
         "--timeout-keep-alive", "30",
     ] if not is_windows else [
         sys.executable, "-m", "uvicorn",
-        "main_prod:app",
+        "main:app",
         "--host", "0.0.0.0",
         "--port", str(port),
         "--workers", "1",

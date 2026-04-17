@@ -37,6 +37,7 @@ declare global {
     Module: SherpaModule;
     createOnlineRecognizer: (module: any, config: any) => SherpaOnlineRecognizer;
     [key: string]: any;
+    crossOriginIsolated: boolean;
   }
 }
 
@@ -46,6 +47,7 @@ declare global {
 
 const SAMPLE_RATE = 16000;
 const WASM_BASE_PATH = "/sherpa-onnx";
+const BUFFER_SIZE = 16000 * 2; // 2 seconds of audio buffer
 
 function formatInitError(err: unknown): string {
   if (err instanceof Error) return `${err.name}: ${err.message}`;
@@ -58,32 +60,28 @@ function formatInitError(err: unknown): string {
 }
 
 /**
- * Utility: Levenshtein distance for fuzzy word matching
+ * Optimized Levenshtein: Uses two-row approach to avoid O(M*N) matrix allocation.
  */
 function levenshteinDistance(a: string, b: string): number {
-  const m = a.length;
-  const n = b.length;
-  if (m === 0) return n;
-  if (n === 0) return m;
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
 
-  const dp: number[][] = Array.from({ length: m + 1 }, () =>
-    new Array(n + 1).fill(0)
-  );
+  let v0 = new Uint32Array(b.length + 1);
+  let v1 = new Uint32Array(b.length + 1);
 
-  for (let i = 0; i <= m; i++) dp[i][0] = i;
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 0; i < v0.length; i++) v0[i] = i;
 
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(
-        dp[i - 1][j] + 1,
-        dp[i][j - 1] + 1,
-        dp[i - 1][j - 1] + cost
-      );
+  for (let i = 0; i < a.length; i++) {
+    v1[0] = i + 1;
+    for (let j = 0; j < b.length; j++) {
+      const cost = a[i] === b[j] ? 0 : 1;
+      v1[j + 1] = Math.min(v1[j] + 1, v0[j + 1] + 1, v0[j] + cost);
     }
+    for (let j = 0; j < v0.length; j++) v0[j] = v1[j];
   }
-  return dp[m][n];
+
+  return v0[b.length];
 }
 
 // ---------------------------------------------------------------------------
@@ -95,7 +93,7 @@ export type SherpaStatus = "idle" | "loading" | "ready" | "listening" | "error";
 export interface SherpaHookResult {
   status: SherpaStatus;
   statusMessage: string;
-  start: (existingStream?: MediaStream) => Promise<void>; // Support shared stream
+  start: (existingStream?: MediaStream) => Promise<void>; 
   stop: () => void;
   recognizedText: string;
   cursor: ReadingCursor;
@@ -103,10 +101,6 @@ export interface SherpaHookResult {
   advanceManual: (status: "correct" | "skipped") => void;
 }
 
-/**
- * useSherpa — Neural STT engine using Sherpa-ONNX WebAssembly.
- * Handles Fast Refresh resiliency and real-time word highlighting.
- */
 export function useSherpa(story: Story | null): SherpaHookResult {
   const [status, setStatus] = useState<SherpaStatus>("idle");
   const [statusMessage, setStatusMessage] = useState("Idle");
@@ -124,9 +118,15 @@ export function useSherpa(story: Story | null): SherpaHookResult {
   const recognizerRef = useRef<SherpaOnlineRecognizer | null>(null);
   const streamRef = useRef<SherpaOnlineStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
   const rawMediaStreamRef = useRef<MediaStream | null>(null);
   
+  // Shared Buffer Refs
+  const sharedBufferRef = useRef<SharedArrayBuffer | null>(null);
+  const sharedStateRef = useRef<Int32Array | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const readPtrRef = useRef(0);
+
   const cursorRef = useRef<ReadingCursor>(cursor);
   const storyRef = useRef<Story | null>(story);
   const correctCountRef = useRef<number>(0);
@@ -139,7 +139,7 @@ export function useSherpa(story: Story | null): SherpaHookResult {
   useEffect(() => { statusRef.current = status; }, [status]);
 
   // -------------------------------------------------------------------------
-  // Load WASM Module (With Hot-Reload Guard)
+  // Load WASM Module
   // -------------------------------------------------------------------------
 
   const loadWasmModule = useCallback((): Promise<void> => {
@@ -149,9 +149,7 @@ export function useSherpa(story: Story | null): SherpaHookResult {
         return;
       }
 
-      // [FIX] Hot-Reload Guard
       if (document.querySelector('script[src*="sherpa-onnx.js"]')) {
-        console.log("[useSherpa] WASM Scripts already present. Skipping injection.");
         if (typeof window.createOnlineRecognizer === "function") {
            setStatus("ready");
         }
@@ -192,24 +190,22 @@ export function useSherpa(story: Story | null): SherpaHookResult {
 
           (async () => {
             try {
-              console.log("[useSherpa] Configuring Neural Recognizer...");
-
               const config = {
                 featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
                 modelConfig: {
                   transducer: {
-                    encoder: "./encoder.onnx",
-                    decoder: "./decoder.onnx",
-                    joiner: "./joiner.onnx",
+                    encoder: `${window.location.origin}${WASM_BASE_PATH}/encoder.onnx`,
+                    decoder: `${window.location.origin}${WASM_BASE_PATH}/decoder.onnx`,
+                    joiner: `${window.location.origin}${WASM_BASE_PATH}/joiner.onnx`,
                   },
-                  tokens: "./tokens.txt",
+                  tokens: `${window.location.origin}${WASM_BASE_PATH}/tokens.txt`,
                   modelType: "zipformer",
+                  numThreads: navigator.hardwareConcurrency || 4,
                 },
               };
 
               const recognizer = window.createOnlineRecognizer(window.Module, config);
               if (!recognizer) throw new Error("createOnlineRecognizer returned null");
-
               recognizerRef.current = recognizer;
               setStatus("ready");
               setStatusMessage("Ready — Click Start to begin reading");
@@ -225,27 +221,14 @@ export function useSherpa(story: Story | null): SherpaHookResult {
       };
 
       window.Module = moduleConfig;
-
-      const apiScriptPath = `${WASM_BASE_PATH}/sherpa-onnx.js`;
       const apiScript = document.createElement("script");
-      apiScript.src = apiScriptPath;
+      apiScript.src = `${WASM_BASE_PATH}/sherpa-onnx.js`;
       apiScript.async = true;
       apiScript.onload = () => {
-        const glueScriptPath = `${WASM_BASE_PATH}/sherpa-onnx-wasm-main-asr.js`;
         const glueScript = document.createElement("script");
-        glueScript.src = glueScriptPath;
+        glueScript.src = `${WASM_BASE_PATH}/sherpa-onnx-wasm-main-asr.js`;
         glueScript.async = true;
-        glueScript.onerror = () => {
-          setStatus("error");
-          setStatusMessage("Failed to load binary glue");
-          reject(new Error("Glue fetch failure"));
-        };
         document.head.appendChild(glueScript);
-      };
-      apiScript.onerror = () => {
-        setStatus("error");
-        setStatusMessage("Failed to load API");
-        reject(new Error("API fetch failure"));
       };
       document.head.appendChild(apiScript);
     });
@@ -266,28 +249,37 @@ export function useSherpa(story: Story | null): SherpaHookResult {
     const curStory = storyRef.current;
     if (!curStory || !text.trim()) return;
 
-    const tokens = text.trim().split(/\s+/).map(t => normalizeWord(t)).filter(t => t.length > 0);
+    // TAIL PARSING
+    const rawTokens = text.trim().split(/\s+/);
+    const slices = rawTokens.slice(-3); // Look at last 3 tokens for better robustness
+    const tokens = slices.map(t => normalizeWord(t)).filter(t => t.length > 0);
     if (tokens.length === 0) return;
 
     const lastToken = tokens[tokens.length - 1];
     const curCursor = cursorRef.current;
 
     let matchedPos: { cursor: ReadingCursor; word: Word } | null = null;
-    let scanCursor: ReadingCursor | null = { ...curCursor };
+    const currentTarget = getWordAtCursor(curStory, curCursor);
+    
+    // FAST-PATH: Exact match check
+    if (currentTarget && lastToken === currentTarget.text) {
+        matchedPos = { cursor: { ...curCursor }, word: currentTarget };
+    } else {
+        let scanCursor: ReadingCursor | null = { ...curCursor };
+        for (let i = 0; i < 4; i++) {
+            if (!scanCursor) break;
+            const targetWord = getWordAtCursor(curStory, scanCursor);
+            if (!targetWord) break;
 
-    for (let i = 0; i < 5; i++) {
-        if (!scanCursor) break;
-        const targetWord = getWordAtCursor(curStory, scanCursor);
-        if (!targetWord) break;
+            const isExact = lastToken === targetWord.text;
+            const isFuzzy = targetWord.text.length > 2 && levenshteinDistance(lastToken, targetWord.text) <= 1;
 
-        const isExact = lastToken === targetWord.text;
-        const isFuzzy = targetWord.text.length > 2 && levenshteinDistance(lastToken, targetWord.text) <= 1;
-
-        if (isExact || isFuzzy) {
-          matchedPos = { cursor: { ...scanCursor }, word: targetWord };
-          break;
+            if (isExact || isFuzzy) {
+              matchedPos = { cursor: { ...scanCursor }, word: targetWord };
+              break;
+            }
+            scanCursor = advanceCursor(curStory, scanCursor);
         }
-        scanCursor = advanceCursor(curStory, scanCursor);
     }
 
     if (matchedPos) {
@@ -308,34 +300,13 @@ export function useSherpa(story: Story | null): SherpaHookResult {
     }
   }, []);
 
-  // -------------------------------------------------------------------------
-  // Progressive Reset
-  // -------------------------------------------------------------------------
-
   const resetStoryProgress = useCallback(() => {
     const curStory = storyRef.current;
     if (!curStory) return;
-
-    for (const paragraph of curStory.paragraphs) {
-      for (const sentence of paragraph.sentences) {
-        for (const chunk of sentence.chunks) {
-          for (const word of chunk.words) {
-            word.status = "pending";
-          }
-        }
-      }
-    }
-
-    const startCursor = {
-      paragraphIndex: 0,
-      sentenceIndex: 0,
-      chunkIndex: 0,
-      wordIndex: 0,
-    };
-
+    curStory.paragraphs.forEach(p => p.sentences.forEach(s => s.chunks.forEach(c => c.words.forEach(w => w.status = "pending"))));
+    const startCursor = { paragraphIndex: 0, sentenceIndex: 0, chunkIndex: 0, wordIndex: 0 };
     const firstWord = getWordAtCursor(curStory, startCursor);
     if (firstWord) firstWord.status = "active";
-
     setCursor(startCursor);
     cursorRef.current = startCursor;
     correctCountRef.current = 0;
@@ -345,16 +316,13 @@ export function useSherpa(story: Story | null): SherpaHookResult {
   const advanceManual = useCallback((newStatus: "correct" | "skipped") => {
     const curStory = storyRef.current;
     if (!curStory) return;
-
     const targetWord = getWordAtCursor(curStory, cursorRef.current);
     if (!targetWord) return;
-
     targetWord.status = newStatus;
     if (newStatus === "correct") {
       correctCountRef.current++;
       setCorrectCount(correctCountRef.current);
     }
-
     const next = advanceCursor(curStory, cursorRef.current);
     if (next) {
       const nextWord = getWordAtCursor(curStory, next);
@@ -368,95 +336,128 @@ export function useSherpa(story: Story | null): SherpaHookResult {
   }, []);
 
   // -------------------------------------------------------------------------
+  // Zero-Latency Highlighting Loop
+  // -------------------------------------------------------------------------
+
+  const pollSharedBuffer = useCallback(() => {
+    if (!sharedStateRef.current || !sharedBufferRef.current || !streamRef.current || !recognizerRef.current) return;
+    
+    const writePtr = Atomics.load(sharedStateRef.current, 0);
+    const bufferSize = sharedStateRef.current[2];
+    const samplesView = new Float32Array(sharedBufferRef.current);
+    
+    if (writePtr > readPtrRef.current) {
+        const numToRead = writePtr - readPtrRef.current;
+        const samplesToProcess = new Float32Array(numToRead);
+        
+        for (let i = 0; i < numToRead; i++) {
+            samplesToProcess[i] = samplesView[(readPtrRef.current + i) % bufferSize];
+        }
+        
+        readPtrRef.current = writePtr;
+        const stream = streamRef.current;
+        
+        stream.acceptWaveform(SAMPLE_RATE, samplesToProcess);
+        while (recognizerRef.current.isReady(stream)) {
+            recognizerRef.current.decode(stream);
+        }
+
+        const result = recognizerRef.current.getResult(stream);
+        if (result?.text && result.text !== lastResultRef.current) {
+            lastResultRef.current = result.text;
+            setRecognizedText(result.text);
+            processResult(result.text);
+        }
+    }
+    pollTimerRef.current = requestAnimationFrame(pollSharedBuffer);
+  }, [processResult]);
+
+  // -------------------------------------------------------------------------
   // Recording controls
   // -------------------------------------------------------------------------
 
   const start = useCallback(async (existingStream?: MediaStream) => {
-    if (!storyRef.current) return;
-    if (!recognizerRef.current) return;
-
+    if (!storyRef.current || !recognizerRef.current) return;
     resetStoryProgress();
 
     try {
-      /** [PRODUCTION BUGFIX] SHARED STREAM PROTECTION
-       * If an existing stream is provided (from the recorder), we share it.
-       * This prevents hardware allocation errors when requesting the mic twice.
-       */
-      if (existingStream) {
-        console.log("[useSherpa] Sharing existing microphone stream...");
-        rawMediaStreamRef.current = existingStream;
-      } else {
-        console.log("[useSherpa] Requesting new microphone access...");
-        rawMediaStreamRef.current = await navigator.mediaDevices.getUserMedia({ 
-          audio: { channelCount: 1, sampleRate: SAMPLE_RATE, echoCancellation: true } 
-        });
-      }
+      rawMediaStreamRef.current = existingStream || await navigator.mediaDevices.getUserMedia({ 
+        audio: { channelCount: 1, sampleRate: SAMPLE_RATE, echoCancellation: true } 
+      });
 
-      // Initialize Audio processing at 16kHz for Sherpa
       const audioCtx = new AudioContext({ sampleRate: SAMPLE_RATE });
       audioCtxRef.current = audioCtx;
+      await audioCtx.audioWorklet.addModule(`${WASM_BASE_PATH}/sherpa-processor.js`);
 
       const source = audioCtx.createMediaStreamSource(rawMediaStreamRef.current);
-      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      const isSharedSupported = typeof window !== 'undefined' && window.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined';
       
-      source.connect(processor);
-      processor.connect(audioCtx.destination);
+      let processorOptions = {};
       
-      const stream = recognizerRef.current.createStream();
-      streamRef.current = stream;
+      if (isSharedSupported) {
+        const sab = new SharedArrayBuffer(BUFFER_SIZE * 4);
+        const state = new Int32Array(new SharedArrayBuffer(12));
+        state[2] = BUFFER_SIZE; // Buffer Size
+        sharedBufferRef.current = sab;
+        sharedStateRef.current = state;
+        readPtrRef.current = 0;
+        processorOptions = { sharedBuffer: sab, sharedState: state };
+      }
 
-      processor.onaudioprocess = (e) => {
-        if (statusRef.current !== "listening") return;
-        const inputData = e.inputBuffer.getChannelData(0);
-        stream.acceptWaveform(SAMPLE_RATE, inputData);
-        
-        while (recognizerRef.current?.isReady?.(stream) ?? true) {
-          recognizerRef.current?.decode?.(stream);
-        }
-
-        const result = recognizerRef.current?.getResult(stream);
-        if (result?.text && result.text !== lastResultRef.current) {
-          lastResultRef.current = result.text;
-          setRecognizedText(result.text);
-          processResult(result.text);
-        }
-      };
-
-      processorRef.current = processor;
+      const workletNode = new AudioWorkletNode(audioCtx, "sherpa-processor", { processorOptions });
+      source.connect(workletNode);
+      workletNode.connect(audioCtx.destination);
+      
+      streamRef.current = recognizerRef.current.createStream();
+      workletNodeRef.current = workletNode;
       setStatus("listening");
-      setStatusMessage("Listening — Please read aloud");
+      setStatusMessage("Listening...");
+
+      if (isSharedSupported) {
+        pollTimerRef.current = requestAnimationFrame(pollSharedBuffer);
+      } else {
+        workletNode.port.onmessage = (event) => {
+          if (statusRef.current !== "listening" || !streamRef.current || !recognizerRef.current) return;
+          const { samples } = event.data;
+          if (!samples) return;
+          
+          streamRef.current.acceptWaveform(SAMPLE_RATE, samples);
+          while (recognizerRef.current.isReady(streamRef.current)) {
+            recognizerRef.current.decode(streamRef.current);
+          }
+          const result = recognizerRef.current.getResult(streamRef.current);
+          if (result?.text && result.text !== lastResultRef.current) {
+            lastResultRef.current = result.text;
+            setRecognizedText(result.text);
+            processResult(result.text);
+          }
+        };
+      }
     } catch (err) {
-      setStatus("error");
-      setStatusMessage(`Microphone Fail: ${(err as Error).message}`);
+        setStatus("error");
+        setStatusMessage(`Mic Fail: ${(err as Error).message}`);
     }
-  }, [resetStoryProgress, processResult]);
+  }, [resetStoryProgress, processResult, pollSharedBuffer]);
 
   const stop = useCallback(() => {
-    if (processorRef.current) {
-      processorRef.current.onaudioprocess = null;
-      processorRef.current.disconnect();
+    if (pollTimerRef.current) cancelAnimationFrame(pollTimerRef.current);
+    if (workletNodeRef.current) {
+      workletNodeRef.current.port.onmessage = null;
+      workletNodeRef.current.disconnect();
     }
     if (audioCtxRef.current) audioCtxRef.current.close().catch(() => {});
-    
-    // Only stop tracks if WE created the stream (not if shared)
-    // Actually in this app UI, we stop everything at once.
-    if (rawMediaStreamRef.current) {
-        rawMediaStreamRef.current.getTracks().forEach(t => t.stop());
-    }
-
+    if (rawMediaStreamRef.current) rawMediaStreamRef.current.getTracks().forEach(t => t.stop());
     if (streamRef.current) {
-      const stream = streamRef.current;
-      if (stream.free) stream.free();
-      else if (stream.delete) (stream as any).delete();
-      streamRef.current = null;
+      const s = streamRef.current;
+      if (s.free) s.free(); else if (s.delete) (s as any).delete();
     }
-
-    processorRef.current = null;
+    workletNodeRef.current = null;
     audioCtxRef.current = null;
     rawMediaStreamRef.current = null;
+    sharedBufferRef.current = null;
+    sharedStateRef.current = null;
     lastResultRef.current = "";
     setStatus("ready");
-    setStatusMessage("Session Ended");
     setRecognizedText("");
   }, []);
 

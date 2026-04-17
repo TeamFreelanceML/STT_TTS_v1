@@ -13,6 +13,7 @@ services:
       API_PORT: 8000
     volumes:
       - whisper_models:/root/.cache/whisper
+      - ./recordings:/app/recordings
     networks:
       - readaloud-net
     healthcheck:

@@ -34,6 +34,7 @@ audio_cache/
 backend/audio_cache/
 tts/audio_cache/
 backend/temp/
+recordings/
 results/
 
 # Models & Large Binaries

@@ -7,6 +7,8 @@ import uvicorn
 import logging
 import traceback
 import json
+import uuid
+from fastapi.staticfiles import StaticFiles
 
 # Module imports
 from audio_preprocess_service import cleanup_temp_paths, trim_trailing_silence
@@ -43,6 +45,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# STORAGE: Persistent recordings for 10,000 students
+RECORDINGS_DIR = os.getenv("RECORDINGS_DIR", "/app/recordings")
+os.makedirs(RECORDINGS_DIR, exist_ok=True)
+
+# Serve recordings statically so students can replay their voice
+app.mount("/recordings", StaticFiles(directory=RECORDINGS_DIR), name="recordings")
+
 # ENGINE INITIALIZATION
 logger.info(f"[STARTUP] Initializing Whisper Neural Engine ({MODEL_NAME})...")
 engine = WhisperEngine(model_name=MODEL_NAME)
@@ -73,6 +82,13 @@ async def evaluate_reading(
             logger.info(f"[*] Stream-writing audio to: {temp_path}")
             shutil.copyfileobj(audio.file, temp_audio)
             
+            # [STABILITY RESCUE] Create permanent copy for reading reports
+            rec_id = f"rec_{uuid.uuid4().hex}"
+            perm_filename = f"{rec_id}.webm"
+            perm_path = os.path.join(RECORDINGS_DIR, perm_filename)
+            shutil.copy2(temp_path, perm_path)
+            logger.info(f"[*] Permanent recording saved: {perm_path}")
+
             # Close the file handle explicitly before passing to Whisper
             temp_audio.close()
             
@@ -119,6 +135,10 @@ async def evaluate_reading(
             results["metadata"]["processing_time_ms"] = results["timing"]["total_ms"]
             
             logger.info("[PHASE 3] [SUCCESS] Evaluation result generated.")
+            
+            # Inject recording URL for the play button
+            results["recording_url"] = f"/api/evaluation/recordings/{perm_filename}"
+            
             return results
 
         except HTTPException as he:
